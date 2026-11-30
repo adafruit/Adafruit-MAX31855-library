@@ -40,7 +40,91 @@
 #include <pgmspace.h>
 #endif
 
+#include <math.h>
 #include <stdlib.h>
+
+/**************************************************************************/
+/*!
+    @brief  NIST ITS-90 type K reference function: thermoelectric voltage
+    for a junction at the given temperature (cold junction at 0 C).
+
+    @param t Temperature in degrees Celsius (-270 to 1372).
+
+    @return Thermoelectric voltage in millivolts.
+*/
+/**************************************************************************/
+static double typeKMillivolts(double t) {
+  if (t < 0) {
+    return t *
+           (3.94501280250E-02 +
+            t * (2.36223735980E-05 +
+                 t * (-3.28589067840E-07 +
+                      t * (-4.99048287770E-09 +
+                           t * (-6.75090591730E-11 +
+                                t * (-5.74103274280E-13 +
+                                     t * (-3.10888728940E-15 +
+                                          t * (-1.04516093650E-17 +
+                                               t * (-1.98892668780E-20 +
+                                                    t * -1.63226974860E-23)))))))));
+  }
+  double u = t - 126.9686;
+  return -1.76004136860E-02 +
+         t * (3.89212049750E-02 +
+              t * (1.85587700320E-05 +
+                   t * (-9.94575928740E-08 +
+                        t * (3.18409457190E-10 +
+                             t * (-5.60728448890E-13 +
+                                  t * (5.60750590590E-16 +
+                                       t * (-3.20207200030E-19 +
+                                            t * (9.71511471520E-23 +
+                                                 t * -1.21047212750E-26)))))))) +
+         0.1185976 * exp(-1.183432E-04 * u * u);
+}
+
+/**************************************************************************/
+/*!
+    @brief  NIST ITS-90 type K inverse function: temperature of a junction
+    producing the given thermoelectric voltage (cold junction at 0 C).
+
+    @param e Thermoelectric voltage in millivolts.
+
+    @return Temperature in degrees Celsius, or NAN outside the NIST inverse
+    range (-5.891 to 54.886 mV, i.e. -200 to 1372 C). About one LSB of the
+    chip (0.01 mV) of rounding past either end is accepted.
+*/
+/**************************************************************************/
+static double typeKCelsius(double e) {
+  if (e < -5.901 || e > 54.896) {
+    return NAN;
+  }
+  if (e < 0) {
+    return e * (2.5173462E+01 +
+                e * (-1.1662878E+00 +
+                     e * (-1.0833638E+00 +
+                          e * (-8.9773540E-01 +
+                               e * (-3.7342377E-01 +
+                                    e * (-8.6632643E-02 +
+                                         e * (-1.0450598E-02 +
+                                              e * -5.1920577E-04)))))));
+  }
+  if (e < 20.644) {
+    return e * (2.508355E+01 +
+                e * (7.860106E-02 +
+                     e * (-2.503131E-01 +
+                          e * (8.315270E-02 +
+                               e * (-1.228034E-02 +
+                                    e * (9.804036E-04 +
+                                         e * (-4.413030E-05 +
+                                              e * (1.057734E-06 +
+                                                   e * -1.052755E-08))))))));
+  }
+  return -1.318058E+02 +
+         e * (4.830222E+01 +
+              e * (-1.646031E+00 +
+                   e * (5.464731E-02 +
+                        e * (-9.650715E-04 +
+                             e * (8.802193E-06 + e * -3.110810E-08)))));
+}
 
 /**************************************************************************/
 /*!
@@ -110,6 +194,13 @@ double Adafruit_MAX31855::readInternal(void) {
 /*!
     @brief  Read the thermocouple temperature.
 
+    The MAX31855K converts assuming a linear 41.276 uV/C type K thermocouple,
+    which reads several degrees off at high temperatures (about +7 C near
+    760 C). This recovers the thermocouple voltage from the chip's reading and
+    converts it with the NIST ITS-90 type K reference and inverse functions,
+    using the cold-junction temperature from the same SPI read. Outside the
+    NIST inverse range the chip's linear value is returned.
+
     @return The thermocouple temperature in degrees Celsius.
 */
 /**************************************************************************/
@@ -118,6 +209,14 @@ double Adafruit_MAX31855::readCelsius(void) {
   int32_t v;
 
   v = spiread32();
+
+  // cold-junction (internal) temperature from the same read: bits 15..4,
+  // 12-bit two's complement, LSB = 0.0625 degrees C
+  int16_t internalRaw = (v >> 4) & 0xFFF;
+  if (internalRaw & 0x800) {
+    internalRaw |= 0xF000;
+  }
+  double internal = internalRaw * 0.0625;
 
   // Serial.print("0x"); Serial.println(v, HEX);
 
@@ -147,7 +246,13 @@ double Adafruit_MAX31855::readCelsius(void) {
 
   // LSB = 0.25 degrees C
   centigrade *= 0.25;
-  return centigrade;
+
+  // NIST ITS-90 type K correction: total EMF = measured junction EMF (as the
+  // chip computed it) + EMF of the cold junction, then invert.
+  double millivolts =
+      (centigrade - internal) * 0.041276 + typeKMillivolts(internal);
+  double corrected = typeKCelsius(millivolts);
+  return isnan(corrected) ? centigrade : corrected;
 }
 
 /**************************************************************************/
